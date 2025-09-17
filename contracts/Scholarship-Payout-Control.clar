@@ -8,11 +8,16 @@
 (define-constant err-invalid-status (err u106))
 (define-constant err-deadline-passed (err u107))
 (define-constant err-too-early (err u108))
+(define-constant err-milestone-not-found (err u109))
+(define-constant err-milestone-already-completed (err u110))
+(define-constant err-milestone-not-completed (err u111))
+(define-constant err-invalid-milestone-order (err u112))
 
 (define-data-var next-scholarship-id uint u1)
 (define-data-var next-application-id uint u1)
 (define-data-var contract-balance uint u0)
 (define-data-var current-block uint u0)
+(define-data-var next-milestone-id uint u1)
 
 (define-map scholarships
     { scholarship-id: uint }
@@ -67,6 +72,43 @@
         scholarship-id: uint,
     }
     { application-id: uint }
+)
+
+(define-map milestones
+    { milestone-id: uint }
+    {
+        scholarship-id: uint,
+        order: uint,
+        name: (string-ascii 100),
+        description: (string-ascii 500),
+        percentage: uint,
+        due-date: (optional uint),
+        active: bool,
+    }
+)
+
+(define-map milestone-progress
+    {
+        application-id: uint,
+        milestone-id: uint,
+    }
+    {
+        completed: bool,
+        completed-at: (optional uint),
+        verified-by: (optional principal),
+        evidence-hash: (optional (buff 32)),
+    }
+)
+
+(define-map milestone-payments
+    { payment-id: uint }
+    {
+        application-id: uint,
+        milestone-id: uint,
+        amount: uint,
+        paid-at: uint,
+        recipient: principal,
+    }
 )
 
 (define-public (update-block-height (new-height uint))
@@ -579,9 +621,19 @@
         (max-count uint)
     )
     (fold check-application-status
-        (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18 u19
-            u20 u21 u22 u23 u24 u25 u26 u27 u28 u29 u30 u31 u32 u33 u34 u35 u36
-            u37 u38 u39 u40 u41 u42 u43 u44 u45 u46 u47 u48 u49 u50) {
+        (list
+            u1             u2             u3             u4             u5
+            u6             u7             u8             u9             u10
+            u11             u12             u13             u14             u15
+            u16             u17             u18             u19
+            u20             u21             u22             u23             u24
+            u25             u26             u27             u28             u29
+            u30             u31             u32             u33             u34
+            u35             u36
+            u37             u38             u39             u40             u41
+            u42             u43             u44             u45             u46
+            u47             u48             u49             u50
+        ) {
         target-scholarship: scholarship-id,
         target-status: target-status,
         results: (list),
@@ -660,8 +712,14 @@
 (define-read-only (get-all-scholarships)
     (let ((total (get-total-scholarships)))
         (fold get-scholarship-info
-            (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18
-                u19 u20)
+            (list
+                u1                 u2                 u3                 u4
+                u5                 u6                 u7                 u8
+                u9                 u10                 u11                 u12
+                u13                 u14                 u15                 u16
+                u17                 u18
+                u19                 u20
+            )
             (list)
         )
     )
@@ -669,14 +727,16 @@
 
 (define-private (get-scholarship-info
         (scholarship-id uint)
-        (results (list 20
+        (results (list
+            20
             (optional {
-            scholarship-id: uint,
-            name: (string-ascii 100),
-            amount: uint,
-            deadline: uint,
-            active: bool,
-        })))
+                scholarship-id: uint,
+                name: (string-ascii 100),
+                amount: uint,
+                deadline: uint,
+                active: bool,
+            })
+        ))
     )
     (let ((scholarship (map-get? scholarships { scholarship-id: scholarship-id })))
         (match scholarship
@@ -700,8 +760,14 @@
 (define-read-only (get-application-history (user principal))
     (let ((total-apps (get-total-applications)))
         (fold find-user-applications
-            (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11 u12 u13 u14 u15 u16 u17 u18
-                u19 u20) {
+            (list
+                u1                 u2                 u3                 u4
+                u5                 u6                 u7                 u8
+                u9                 u10                 u11                 u12
+                u13                 u14                 u15                 u16
+                u17                 u18
+                u19                 u20
+            ) {
             user: user,
             results: (list),
         })
@@ -762,5 +828,438 @@
         } { authorized: true }
         )
         (ok true)
+    )
+)
+
+(define-public (create-milestone
+        (scholarship-id uint)
+        (order uint)
+        (name (string-ascii 100))
+        (description (string-ascii 500))
+        (percentage uint)
+        (due-date (optional uint))
+    )
+    (let ((milestone-id (var-get next-milestone-id)))
+        (asserts! (is-scholarship-admin scholarship-id tx-sender)
+            err-unauthorized
+        )
+        (asserts! (> percentage u0) err-invalid-amount)
+        (asserts! (<= percentage u100) err-invalid-amount)
+        (asserts! (is-none (get-milestone-by-order scholarship-id order))
+            err-already-exists
+        )
+
+        (map-set milestones { milestone-id: milestone-id } {
+            scholarship-id: scholarship-id,
+            order: order,
+            name: name,
+            description: description,
+            percentage: percentage,
+            due-date: due-date,
+            active: true,
+        })
+
+        (var-set next-milestone-id (+ milestone-id u1))
+        (ok milestone-id)
+    )
+)
+
+(define-public (update-milestone
+        (milestone-id uint)
+        (name (string-ascii 100))
+        (description (string-ascii 500))
+        (percentage uint)
+        (due-date (optional uint))
+    )
+    (let (
+            (milestone (unwrap! (map-get? milestones { milestone-id: milestone-id })
+                err-milestone-not-found
+            ))
+            (scholarship-id (get scholarship-id milestone))
+        )
+        (asserts! (is-scholarship-admin scholarship-id tx-sender)
+            err-unauthorized
+        )
+        (asserts! (> percentage u0) err-invalid-amount)
+        (asserts! (<= percentage u100) err-invalid-amount)
+
+        (map-set milestones { milestone-id: milestone-id }
+            (merge milestone {
+                name: name,
+                description: description,
+                percentage: percentage,
+                due-date: due-date,
+            })
+        )
+        (ok true)
+    )
+)
+
+(define-public (submit-milestone-completion
+        (application-id uint)
+        (milestone-id uint)
+        (evidence-hash (buff 32))
+    )
+    (let (
+            (application (unwrap! (map-get? applications { application-id: application-id })
+                err-not-found
+            ))
+            (milestone (unwrap! (map-get? milestones { milestone-id: milestone-id })
+                err-milestone-not-found
+            ))
+            (existing-progress (map-get? milestone-progress {
+                application-id: application-id,
+                milestone-id: milestone-id,
+            }))
+        )
+        (asserts! (is-eq tx-sender (get applicant application)) err-unauthorized)
+        (asserts!
+            (is-eq (get scholarship-id milestone)
+                (get scholarship-id application)
+            )
+            err-milestone-not-found
+        )
+        (asserts! (get active milestone) err-invalid-status)
+        (asserts!
+            (or
+                (is-none existing-progress)
+                (not (get completed (unwrap-panic existing-progress)))
+            )
+            err-milestone-already-completed
+        )
+
+        (map-set milestone-progress {
+            application-id: application-id,
+            milestone-id: milestone-id,
+        } {
+            completed: false,
+            completed-at: none,
+            verified-by: none,
+            evidence-hash: (some evidence-hash),
+        })
+        (ok true)
+    )
+)
+
+(define-public (verify-milestone-completion
+        (application-id uint)
+        (milestone-id uint)
+        (approve bool)
+    )
+    (let (
+            (application (unwrap! (map-get? applications { application-id: application-id })
+                err-not-found
+            ))
+            (milestone (unwrap! (map-get? milestones { milestone-id: milestone-id })
+                err-milestone-not-found
+            ))
+            (progress (unwrap!
+                (map-get? milestone-progress {
+                    application-id: application-id,
+                    milestone-id: milestone-id,
+                })
+                err-milestone-not-found
+            ))
+        )
+        (asserts!
+            (is-scholarship-admin (get scholarship-id application) tx-sender)
+            err-unauthorized
+        )
+        (asserts! (not (get completed progress)) err-milestone-already-completed)
+        (asserts! (is-some (get evidence-hash progress)) err-milestone-not-found)
+
+        (if approve
+            (map-set milestone-progress {
+                application-id: application-id,
+                milestone-id: milestone-id,
+            }
+                (merge progress {
+                    completed: true,
+                    completed-at: (some (var-get current-block)),
+                    verified-by: (some tx-sender),
+                })
+            )
+            (map-delete milestone-progress {
+                application-id: application-id,
+                milestone-id: milestone-id,
+            })
+        )
+        (ok approve)
+    )
+)
+
+(define-public (disburse-milestone-payment
+        (application-id uint)
+        (milestone-id uint)
+    )
+    (let (
+            (application (unwrap! (map-get? applications { application-id: application-id })
+                err-not-found
+            ))
+            (milestone (unwrap! (map-get? milestones { milestone-id: milestone-id })
+                err-milestone-not-found
+            ))
+            (progress (unwrap!
+                (map-get? milestone-progress {
+                    application-id: application-id,
+                    milestone-id: milestone-id,
+                })
+                err-milestone-not-found
+            ))
+            (scholarship-id (get scholarship-id application))
+            (scholarship (unwrap! (map-get? scholarships { scholarship-id: scholarship-id })
+                err-not-found
+            ))
+            (amount-requested (get amount-requested application))
+            (milestone-amount (/ (* amount-requested (get percentage milestone)) u100))
+            (recipient (get applicant application))
+        )
+        (asserts! (is-scholarship-admin scholarship-id tx-sender)
+            err-unauthorized
+        )
+        (asserts! (is-eq (get status application) "approved") err-invalid-status)
+        (asserts! (get completed progress) err-milestone-not-completed)
+        (asserts! (get active milestone) err-invalid-status)
+        (asserts! (>= (var-get contract-balance) milestone-amount)
+            err-insufficient-funds
+        )
+        (asserts! (is-none (get-milestone-payment application-id milestone-id))
+            err-already-exists
+        )
+        (asserts! (validate-milestone-order application-id milestone-id)
+            err-invalid-milestone-order
+        )
+
+        (try! (as-contract (stx-transfer? milestone-amount tx-sender recipient)))
+        (var-set contract-balance (- (var-get contract-balance) milestone-amount))
+
+        (map-set milestone-payments { payment-id: milestone-id } {
+            application-id: application-id,
+            milestone-id: milestone-id,
+            amount: milestone-amount,
+            paid-at: (var-get current-block),
+            recipient: recipient,
+        })
+
+        (ok milestone-amount)
+    )
+)
+
+(define-read-only (get-milestone (milestone-id uint))
+    (map-get? milestones { milestone-id: milestone-id })
+)
+
+(define-read-only (get-milestone-progress
+        (application-id uint)
+        (milestone-id uint)
+    )
+    (map-get? milestone-progress {
+        application-id: application-id,
+        milestone-id: milestone-id,
+    })
+)
+
+(define-read-only (get-milestone-payment
+        (application-id uint)
+        (milestone-id uint)
+    )
+    (get result
+        (fold find-milestone-payment (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) {
+            target-application: application-id,
+            target-milestone: milestone-id,
+            result: none,
+        })
+    )
+)
+
+(define-private (find-milestone-payment
+        (payment-id uint)
+        (state {
+            target-application: uint,
+            target-milestone: uint,
+            result: (optional {
+                application-id: uint,
+                milestone-id: uint,
+                amount: uint,
+                paid-at: uint,
+                recipient: principal,
+            }),
+        })
+    )
+    (if (is-some (get result state))
+        state
+        (match (map-get? milestone-payments { payment-id: payment-id })
+            payment (if (and
+                    (is-eq (get application-id payment)
+                        (get target-application state)
+                    )
+                    (is-eq (get milestone-id payment)
+                        (get target-milestone state)
+                    )
+                )
+                (merge state { result: (some payment) })
+                state
+            )
+            state
+        )
+    )
+)
+
+(define-read-only (get-milestone-by-order
+        (scholarship-id uint)
+        (order uint)
+    )
+    (get result
+        (fold find-milestone-by-order (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) {
+            target-scholarship: scholarship-id,
+            target-order: order,
+            result: none,
+        })
+    )
+)
+
+(define-private (find-milestone-by-order
+        (milestone-id uint)
+        (state {
+            target-scholarship: uint,
+            target-order: uint,
+            result: (optional {
+                scholarship-id: uint,
+                order: uint,
+                name: (string-ascii 100),
+                description: (string-ascii 500),
+                percentage: uint,
+                due-date: (optional uint),
+                active: bool,
+            }),
+        })
+    )
+    (if (is-some (get result state))
+        state
+        (match (map-get? milestones { milestone-id: milestone-id })
+            milestone (if (and
+                    (is-eq (get scholarship-id milestone)
+                        (get target-scholarship state)
+                    )
+                    (is-eq (get order milestone) (get target-order state))
+                )
+                (merge state { result: (some milestone) })
+                state
+            )
+            state
+        )
+    )
+)
+
+(define-read-only (validate-milestone-order
+        (application-id uint)
+        (milestone-id uint)
+    )
+    (let (
+            (milestone (unwrap! (map-get? milestones { milestone-id: milestone-id }) false))
+            (current-order (get order milestone))
+        )
+        (if (is-eq current-order u1)
+            true
+            (is-some (get-milestone-payment application-id (- milestone-id u1)))
+        )
+    )
+)
+
+(define-read-only (get-application-milestone-summary (application-id uint))
+    (let (
+            (application (unwrap! (map-get? applications { application-id: application-id })
+                err-not-found
+            ))
+            (scholarship-id (get scholarship-id application))
+        )
+        (ok {
+            total-milestones: (count-scholarship-milestones scholarship-id),
+            completed-milestones: (count-completed-milestones application-id),
+            total-paid: (calculate-total-paid application-id),
+        })
+    )
+)
+
+(define-private (count-scholarship-milestones (scholarship-id uint))
+    (fold count-milestones-helper (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) {
+        target-scholarship: scholarship-id,
+        count: u0,
+    })
+)
+
+(define-private (count-milestones-helper
+        (milestone-id uint)
+        (state {
+            target-scholarship: uint,
+            count: uint,
+        })
+    )
+    (match (map-get? milestones { milestone-id: milestone-id })
+        milestone (if (is-eq (get scholarship-id milestone) (get target-scholarship state))
+            {
+                target-scholarship: (get target-scholarship state),
+                count: (+ (get count state) u1),
+            }
+            state
+        )
+        state
+    )
+)
+
+(define-private (count-completed-milestones (application-id uint))
+    (fold count-completed-helper (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) {
+        target-application: application-id,
+        count: u0,
+    })
+)
+
+(define-private (count-completed-helper
+        (milestone-id uint)
+        (state {
+            target-application: uint,
+            count: uint,
+        })
+    )
+    (match (map-get? milestone-progress {
+        application-id: (get target-application state),
+        milestone-id: milestone-id,
+    })
+        progress (if (get completed progress)
+            {
+                target-application: (get target-application state),
+                count: (+ (get count state) u1),
+            }
+            state
+        )
+        state
+    )
+)
+
+(define-private (calculate-total-paid (application-id uint))
+    (get total
+        (fold sum-payments-helper (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) {
+            target-application: application-id,
+            total: u0,
+        })
+    )
+)
+
+(define-private (sum-payments-helper
+        (payment-id uint)
+        (state {
+            target-application: uint,
+            total: uint,
+        })
+    )
+    (match (map-get? milestone-payments { payment-id: payment-id })
+        payment (if (is-eq (get application-id payment) (get target-application state))
+            {
+                target-application: (get target-application state),
+                total: (+ (get total state) (get amount payment)),
+            }
+            state
+        )
+        state
     )
 )
