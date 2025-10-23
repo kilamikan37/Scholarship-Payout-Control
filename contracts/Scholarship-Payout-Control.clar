@@ -1263,3 +1263,17 @@
         state
     )
 )
+
+(define-read-only (get-actual-contract-balance)
+    (stx-get-balance (as-contract tx-sender))
+)
+
+(define-public (sync-contract-balance)
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (let ((actual (stx-get-balance (as-contract tx-sender))))
+            (var-set contract-balance actual)
+            (ok actual)
+        )
+    )
+)
